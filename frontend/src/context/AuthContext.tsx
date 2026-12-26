@@ -8,6 +8,7 @@ import {
   getStoredToken,
   setStoredToken,
   clearStoredToken,
+  clearAllOfflineExamQueues,
   setOnUnauthorizedCallback,
 } from '@/services/client'
 
@@ -134,6 +135,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       clearStoredToken()
       clearStoredUserEmail()
+      clearAllOfflineExamQueues()
       queryClient.clear()
       setUser(null)
     }

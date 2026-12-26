@@ -26,7 +26,7 @@ export function getStoredToken(): string | null {
 
 export function setStoredToken(token: string): void {
   localStorage.setItem(AUTH_STORAGE_KEY, token)
-  localStorage.setItem(LEGACY_AUTH_STORAGE_KEY, token)
+  localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY)
 }
 
 export function getStoredRefreshToken(): string | null {
@@ -43,10 +43,27 @@ export function clearStoredRefreshToken(): void {
   localStorage.removeItem(REFRESH_STORAGE_KEY)
 }
 
+export function clearAllOfflineExamQueues(): void {
+  if (typeof window === 'undefined') return
+  try {
+    const keysToRemove: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key && key.startsWith('testhub_pending_offline_answers_')) {
+        keysToRemove.push(key)
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k))
+  } catch {
+    // ignore storage access errors
+  }
+}
+
 export function clearStoredToken(): void {
   localStorage.removeItem(AUTH_STORAGE_KEY)
   localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY)
   clearStoredRefreshToken()
+  clearAllOfflineExamQueues()
 }
 
 let onUnauthorizedCallback: (() => void) | null = null
@@ -127,6 +144,10 @@ export async function apiClient<T>(
   const userEmail = getStoredUserEmail()
   const isFormData = options.body instanceof FormData
 
+  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`
+  const shouldAttachEmailHeader =
+    cleanEndpoint.startsWith('/tests/') || cleanEndpoint.startsWith('/payments/')
+
   const headers = new Headers(options.headers || {})
   if (!isFormData && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
@@ -134,11 +155,10 @@ export async function apiClient<T>(
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`)
   }
-  if (userEmail && !headers.has('X-User-Email')) {
+  if (userEmail && shouldAttachEmailHeader && !headers.has('X-User-Email')) {
     headers.set('X-User-Email', userEmail)
   }
 
-  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`
   const url = `${BASE_URL}${cleanEndpoint}`
 
   const res = await fetch(url, {
@@ -162,7 +182,7 @@ export async function apiClient<T>(
           retryHeaders.set('Content-Type', 'application/json')
         }
         retryHeaders.set('Authorization', `Bearer ${newToken}`)
-        if (userEmail && !retryHeaders.has('X-User-Email')) {
+        if (userEmail && shouldAttachEmailHeader && !retryHeaders.has('X-User-Email')) {
           retryHeaders.set('X-User-Email', userEmail)
         }
 
