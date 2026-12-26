@@ -75,10 +75,11 @@ func (row *testResultRow) toModel() *models.TestResult {
 }
 
 var (
-	ErrSessionNotFound = errors.New("sesi ujian tidak ditemukan")
-	ErrSessionInactive = errors.New("sesi ujian sudah selesai atau tidak aktif")
-	ErrResultNotFound  = errors.New("hasil ujian tidak ditemukan")
-	ErrEssayNotFound   = errors.New("jawaban esai tidak ditemukan")
+	ErrSessionNotFound       = errors.New("sesi ujian tidak ditemukan")
+	ErrSessionInactive       = errors.New("sesi ujian sudah selesai atau tidak aktif")
+	ErrResultNotFound        = errors.New("hasil ujian tidak ditemukan")
+	ErrEssayNotFound         = errors.New("jawaban esai tidak ditemukan")
+	ErrInvalidQuestionOption = errors.New("soal atau opsi jawaban tidak valid untuk ujian ini")
 )
 
 // ExamRepository defines the contract for examinee test taking, scoring, and certification
@@ -293,6 +294,9 @@ func (r *PostgresExamRepository) GetSessionQuestions(ctx context.Context, sessio
 	if err != nil {
 		return nil, nil, err
 	}
+	if !session.IsActive || time.Now().After(session.ExpiresAt) {
+		return nil, nil, ErrSessionNotFound
+	}
 
 	var test models.Test
 	err = r.db.GetContext(ctx, &test, "SELECT * FROM tests WHERE id = $1", session.TestID)
@@ -357,6 +361,14 @@ func (r *PostgresExamRepository) SaveSubmission(ctx context.Context, sessionID s
 		return nil, ErrSessionInactive
 	}
 
+	var validQuestion int
+	if err := r.db.GetContext(ctx, &validQuestion, "SELECT 1 FROM test_questions WHERE id = $1 AND test_id = $2 AND is_deleted = false", questionID, session.TestID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrInvalidQuestionOption
+		}
+		return nil, fmt.Errorf("validate question %s for test %s: %w", questionID, session.TestID, err)
+	}
+
 	var isCorrect *bool
 	var score *float64
 	if optionID != nil && *optionID != "" {
@@ -368,10 +380,16 @@ func (r *PostgresExamRepository) SaveSubmission(ctx context.Context, sessionID s
 			SELECT qo.is_correct, tq.points 
 			FROM question_options qo
 			JOIN test_questions tq ON tq.id = qo.question_id
-			WHERE qo.id = $1
+			WHERE qo.id = $1 AND qo.question_id = $2 AND tq.test_id = $3 AND tq.is_deleted = false
 		`
-		err := r.db.GetContext(ctx, &opt, query, *optionID)
-		if err == nil && opt.IsCorrect != nil {
+		err := r.db.GetContext(ctx, &opt, query, *optionID, questionID, session.TestID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrInvalidQuestionOption
+			}
+			return nil, fmt.Errorf("validate option %s: %w", *optionID, err)
+		}
+		if opt.IsCorrect != nil {
 			isCorrect = opt.IsCorrect
 			pts := float64(opt.Points)
 			if pts <= 0 {
@@ -499,7 +517,7 @@ func (r *PostgresExamRepository) FinishExamTx(ctx context.Context, sessionID str
 		return nil, fmt.Errorf("update session status: %w", err)
 	}
 
-	resultID := "res-" + uuid.New().String()[:8]
+	resultID := "res-" + uuid.New().String()
 	breakdownJSON, _ := json.Marshal(scoring.CategoryBreakdown)
 	submissionsJSON, _ := json.Marshal(submissions)
 

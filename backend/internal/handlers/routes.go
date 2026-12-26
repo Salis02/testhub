@@ -22,7 +22,9 @@ func SetupRouter(db *database.DB, cacheClient *cache.Client, cfg *config.Config)
 	}
 
 	router := gin.New()
-	_ = router.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+	if cfg.Environment != "test" {
+		_ = router.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+	}
 	router.Use(gin.Recovery())
 	router.Use(middleware.RequestID())
 	router.Use(middleware.Logger())
@@ -108,17 +110,18 @@ func SetupRouter(db *database.DB, cacheClient *cache.Client, cfg *config.Config)
 
 		// Public Test Session Engine (Frictionless Exam Taking)
 		sessions := api.Group("/sessions")
+		sessions.Use(middleware.OptionalAuth(cfg.JWTSecret, cacheClient))
 		{
 			sessions.GET("/:sessionId/questions", publicHandler.GetQuestions)
 			sessions.GET("/:sessionId/submissions", publicHandler.GetSubmissions)
 			sessions.POST("/:sessionId/submit-answer", publicHandler.SubmitAnswer)
-			sessions.POST("/:sessionId/finish", middleware.OptionalAuth(cfg.JWTSecret, cacheClient), middleware.RateLimit(cacheClient, 20, time.Minute, "finish_test"), publicHandler.FinishTest)
+			sessions.POST("/:sessionId/finish", middleware.RateLimit(cacheClient, 20, time.Minute, "finish_test"), publicHandler.FinishTest)
 		}
 
 		// Public Test Results & Verification Certificates
 		results := api.Group("/results")
 		{
-			results.GET("/:resultId", publicHandler.GetResult)
+			results.GET("/:resultId", middleware.OptionalAuth(cfg.JWTSecret, cacheClient), publicHandler.GetResult)
 			results.GET("/:resultId/certificate", publicHandler.GetCertificate)
 		}
 

@@ -174,7 +174,7 @@ func (h *PublicHandler) StartTest(c *gin.Context) {
 	if durationMins <= 0 {
 		durationMins = 60
 	}
-	sessionID := "sess-" + uuid.New().String()[:8] + "-" + fmt.Sprintf("%d", time.Now().Unix())
+	sessionID := "sess-" + uuid.New().String()
 	startedAt := time.Now()
 	// Allow duration plus 20 minutes buffer for pre-exam modal briefing, clock skew, and network latency
 	expiresAt := startedAt.Add(time.Duration(durationMins)*time.Minute + 20*time.Minute)
@@ -223,9 +223,39 @@ func (h *PublicHandler) StartTest(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
+func (h *PublicHandler) verifyResourceOwner(c *gin.Context, ownerUserID *string) bool {
+	if ownerUserID == nil || *ownerUserID == "" {
+		return true
+	}
+	callerRole, callerID := getCallerRoleAndID(c)
+	if callerID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Autentikasi diperlukan untuk mengakses sesi atau hasil ujian ini."})
+		return false
+	}
+	if callerRole == "admin" || callerID == *ownerUserID {
+		return true
+	}
+	c.JSON(http.StatusForbidden, gin.H{"error": "Akses ditolak: Anda tidak memiliki izin untuk mengakses sesi ujian ini."})
+	return false
+}
+
 // GetQuestions handles GET /api/sessions/:sessionId/questions
 func (h *PublicHandler) GetQuestions(c *gin.Context) {
 	sessionID := c.Param("sessionId")
+
+	session, err := h.examRepo.GetSessionByID(c.Request.Context(), sessionID)
+	if err != nil {
+		if errors.Is(err, repository.ErrSessionNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Sesi ujian tidak valid atau telah kadaluarsa"})
+			return
+		}
+		log.Printf("[PublicHandler.GetQuestions] session lookup error: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memuat sesi ujian."})
+		return
+	}
+	if !h.verifyResourceOwner(c, session.UserID) {
+		return
+	}
 
 	test, questions, err := h.examRepo.GetSessionQuestions(c.Request.Context(), sessionID)
 	if err != nil {
@@ -263,6 +293,20 @@ func (h *PublicHandler) GetQuestions(c *gin.Context) {
 func (h *PublicHandler) GetSubmissions(c *gin.Context) {
 	sessionID := c.Param("sessionId")
 
+	session, err := h.examRepo.GetSessionByID(c.Request.Context(), sessionID)
+	if err != nil {
+		if errors.Is(err, repository.ErrSessionNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Sesi ujian tidak valid atau telah kadaluarsa"})
+			return
+		}
+		log.Printf("[PublicHandler.GetSubmissions] session lookup error: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memuat sesi ujian."})
+		return
+	}
+	if !h.verifyResourceOwner(c, session.UserID) {
+		return
+	}
+
 	submissions, err := h.examRepo.GetSubmissionsBySession(c.Request.Context(), sessionID)
 	if err != nil {
 		log.Printf("[PublicHandler.GetSubmissions] error: %v", err)
@@ -292,6 +336,20 @@ func (h *PublicHandler) SubmitAnswer(c *gin.Context) {
 		return
 	}
 
+	session, err := h.examRepo.GetSessionByID(c.Request.Context(), sessionID)
+	if err != nil {
+		if errors.Is(err, repository.ErrSessionNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Sesi ujian tidak valid atau telah diselesaikan"})
+			return
+		}
+		log.Printf("[PublicHandler.SubmitAnswer] session lookup error: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memverifikasi sesi ujian."})
+		return
+	}
+	if !h.verifyResourceOwner(c, session.UserID) {
+		return
+	}
+
 	selectedOption := body.GetSelectedOption()
 	answerText := body.GetAnswerText()
 	isFlagged := body.GetIsFlagged()
@@ -300,6 +358,10 @@ func (h *PublicHandler) SubmitAnswer(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, repository.ErrSessionNotFound) || errors.Is(err, repository.ErrSessionInactive) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Sesi ujian tidak valid atau telah diselesaikan"})
+			return
+		}
+		if errors.Is(err, repository.ErrInvalidQuestionOption) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Soal atau opsi jawaban tidak valid untuk sesi ujian ini"})
 			return
 		}
 		log.Printf("[PublicHandler.SubmitAnswer] error: %v", err)
@@ -316,6 +378,20 @@ func (h *PublicHandler) SubmitAnswer(c *gin.Context) {
 // FinishTest handles POST /api/sessions/:sessionId/finish
 func (h *PublicHandler) FinishTest(c *gin.Context) {
 	sessionID := c.Param("sessionId")
+
+	session, err := h.examRepo.GetSessionByID(c.Request.Context(), sessionID)
+	if err != nil {
+		if errors.Is(err, repository.ErrSessionNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Sesi ujian tidak ditemukan"})
+			return
+		}
+		log.Printf("[PublicHandler.FinishTest] session lookup error: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memverifikasi sesi ujian."})
+		return
+	}
+	if !h.verifyResourceOwner(c, session.UserID) {
+		return
+	}
 
 	var req models.FinishTestRequest
 	_ = c.ShouldBindJSON(&req)
@@ -353,6 +429,9 @@ func (h *PublicHandler) GetResult(c *gin.Context) {
 		}
 		log.Printf("[PublicHandler.GetResult] error: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memuat hasil ujian."})
+		return
+	}
+	if !h.verifyResourceOwner(c, result.UserID) {
 		return
 	}
 

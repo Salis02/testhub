@@ -275,6 +275,9 @@ func TestAdminPendingEssaysAndGrading(t *testing.T) {
 	// 2. Start test session
 	startReq, _ := http.NewRequest("POST", fmt.Sprintf("/api/tests/%s/start", createdTest.ID), nil)
 	startReq.Header.Set("Authorization", "Bearer "+token)
+	ipStart := fmt.Sprintf("10.5.%d.%d", (time.Now().UnixNano()/1000)%250+1, time.Now().UnixNano()%250+1)
+	startReq.Header.Set("X-Forwarded-For", ipStart)
+	startReq.RemoteAddr = ipStart + ":12345"
 	startW := httptest.NewRecorder()
 	router.ServeHTTP(startW, startReq)
 	if startW.Code != http.StatusOK {
@@ -285,6 +288,7 @@ func TestAdminPendingEssaysAndGrading(t *testing.T) {
 
 	// 3. Get session question to know question ID
 	qReq, _ := http.NewRequest("GET", fmt.Sprintf("/api/sessions/%s/questions", sessionResp.SessionID), nil)
+	qReq.Header.Set("Authorization", "Bearer "+token)
 	qW := httptest.NewRecorder()
 	router.ServeHTTP(qW, qReq)
 	var qData struct {
@@ -304,6 +308,7 @@ func TestAdminPendingEssaysAndGrading(t *testing.T) {
 	})
 	subReq, _ := http.NewRequest("POST", fmt.Sprintf("/api/sessions/%s/submit-answer", sessionResp.SessionID), bytes.NewBuffer(subBody))
 	subReq.Header.Set("Content-Type", "application/json")
+	subReq.Header.Set("Authorization", "Bearer "+token)
 	subW := httptest.NewRecorder()
 	router.ServeHTTP(subW, subReq)
 	if subW.Code != http.StatusOK {
