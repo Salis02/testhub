@@ -12,6 +12,23 @@ interface QuestionCardProps {
   blockCopyPaste?: boolean
 }
 
+function getSafeMediaUrl(url?: string | null): string | null {
+  if (!url) return null
+  const trimmed = url.trim()
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString()
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
 export const QuestionCard: React.FC<QuestionCardProps> = ({
   question,
   submission,
@@ -90,11 +107,12 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({
       </div>
 
       {/* Optional Media */}
-      {question.media_url && (
+      {getSafeMediaUrl(question.media_url) && (
         <div className="mb-6 rounded-md overflow-hidden border border-borderline bg-canvas p-2">
           <img
-            src={question.media_url}
+            src={getSafeMediaUrl(question.media_url)!}
             alt={`Ilustrasi Soal ${question.question_number}`}
+            referrerPolicy="no-referrer"
             className="max-h-72 w-auto mx-auto object-contain rounded"
           />
         </div>

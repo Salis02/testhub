@@ -51,12 +51,22 @@ const GoogleIcon = () => (
   </svg>
 )
 
+function getSafeRedirectPath(raw: string | null | undefined, fallback: string): string {
+  if (!raw) return fallback
+  const trimmed = raw.trim()
+  // Only allow relative same-origin paths starting with single '/'
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+    return fallback
+  }
+  return trimmed
+}
+
 export const LoginPage: React.FC = () => {
   const [isRegister, setIsRegister] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [fullName, setFullName] = useState('')
-  const [role, setRole] = useState<'creator' | 'user'>('creator')
+  const [role, setRole] = useState<'creator' | 'user'>('user')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -66,7 +76,9 @@ export const LoginPage: React.FC = () => {
   const location = useLocation()
   const googleBtnRef = useRef<HTMLDivElement>(null)
 
-  const from = (location.state as { from?: string })?.from || '/admin'
+  const queryFrom = new URLSearchParams(location.search).get('from')
+  const stateFrom = (location.state as { from?: string })?.from
+  const from = getSafeRedirectPath(stateFrom || queryFrom, '/admin')
   const reason = (location.state as { reason?: string })?.reason
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || ''
 

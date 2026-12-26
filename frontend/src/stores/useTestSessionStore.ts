@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { Question, TestSession, UserSubmission } from '@/types'
 import { sessionsApi } from '@/services/sessions.api'
 import { testsApi } from '@/services/tests.api'
-import { ApiError } from '@/services/client'
+import { ApiError, getStoredUserEmail } from '@/services/client'
 
 function isPermanentSubmissionError(err: unknown): boolean {
   return err instanceof ApiError && [400, 401, 403, 404].includes(err.status)
@@ -18,11 +18,27 @@ interface QueuedSubmission {
 }
 
 const OFFLINE_QUEUE_KEY = 'testhub_pending_offline_answers'
+const SESSION_START_KEY = 'testhub_session_start'
+
+interface StoredOfflineQueue {
+  ownerEmail: string | null
+  items: QueuedSubmission[]
+}
 
 function getOfflineQueue(sessionId: string): QueuedSubmission[] {
   try {
     const raw = localStorage.getItem(`${OFFLINE_QUEUE_KEY}_${sessionId}`)
-    return raw ? JSON.parse(raw) : []
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as StoredOfflineQueue | QueuedSubmission[]
+    if (Array.isArray(parsed)) {
+      return parsed
+    }
+    const currentEmail = getStoredUserEmail()
+    if (parsed.ownerEmail && currentEmail && parsed.ownerEmail !== currentEmail) {
+      localStorage.removeItem(`${OFFLINE_QUEUE_KEY}_${sessionId}`)
+      return []
+    }
+    return parsed.items || []
   } catch {
     return []
   }
@@ -33,7 +49,11 @@ function saveOfflineQueue(sessionId: string, queue: QueuedSubmission[]) {
     if (queue.length === 0) {
       localStorage.removeItem(`${OFFLINE_QUEUE_KEY}_${sessionId}`)
     } else {
-      localStorage.setItem(`${OFFLINE_QUEUE_KEY}_${sessionId}`, JSON.stringify(queue))
+      const payload: StoredOfflineQueue = {
+        ownerEmail: getStoredUserEmail(),
+        items: queue,
+      }
+      localStorage.setItem(`${OFFLINE_QUEUE_KEY}_${sessionId}`, JSON.stringify(payload))
     }
   } catch {
     // ignore
@@ -89,11 +109,26 @@ export const useTestSessionStore = create<TestSessionState>((set, get) => ({
       set({ loading: true, error: null })
       let activeSessionId = searchSessionId
       let createdTestMeta: TestSession['test'] | undefined = undefined
+      let sessionStartedAt: string | undefined = undefined
 
       if (!activeSessionId && testId) {
         const createdSession = await sessionsApi.startTest(testId, email)
         activeSessionId = createdSession.session_id
         createdTestMeta = createdSession.test
+        sessionStartedAt = createdSession.started_at
+        if (sessionStartedAt) {
+          try {
+            sessionStorage.setItem(`${SESSION_START_KEY}_${activeSessionId}`, sessionStartedAt)
+          } catch {
+            // ignore storage errors
+          }
+        }
+      } else if (activeSessionId) {
+        try {
+          sessionStartedAt = sessionStorage.getItem(`${SESSION_START_KEY}_${activeSessionId}`) || undefined
+        } catch {
+          // ignore
+        }
       }
 
       if (!activeSessionId) {
@@ -143,18 +178,26 @@ export const useTestSessionStore = create<TestSessionState>((set, get) => ({
       const sess: TestSession = {
         session_id: activeSessionId,
         test: finalTest,
-        started_at: new Date().toISOString(),
+        started_at: sessionStartedAt || new Date().toISOString(),
         expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
       }
 
       const totalSecs = durationMinutes * 60
+      let remainingSecs = totalSecs
+      if (sessionStartedAt) {
+        const startedMs = Date.parse(sessionStartedAt)
+        if (!Number.isNaN(startedMs)) {
+          const elapsedSecs = Math.floor((Date.now() - startedMs) / 1000)
+          remainingSecs = Math.max(0, Math.min(totalSecs, totalSecs - elapsedSecs))
+        }
+      }
 
       set({
         session: sess,
         questions: qList,
         submissions: existingSubs,
         initialDuration: totalSecs,
-        secondsLeft: totalSecs,
+        secondsLeft: remainingSecs,
         loading: false,
         error: null,
       })
@@ -310,6 +353,12 @@ export const useTestSessionStore = create<TestSessionState>((set, get) => ({
 
       const timeSpent = Math.max(1, initialDuration - secondsLeft)
       const res = await sessionsApi.finishTest(session.session_id, timeSpent)
+      saveOfflineQueue(session.session_id, [])
+      try {
+        sessionStorage.removeItem(`${SESSION_START_KEY}_${session.session_id}`)
+      } catch {
+        // ignore
+      }
       set({ isSubmitting: false })
       return res.id
     } catch (err) {
