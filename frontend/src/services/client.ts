@@ -51,14 +51,18 @@ export function clearStoredToken(): void {
 
 export class ApiError extends Error {
   public details?: unknown
+  public requestId?: string
+
   constructor(
     public status: number,
     message: string,
-    public data?: unknown
+    public data?: unknown,
+    requestId?: string
   ) {
     super(message)
     this.name = 'ApiError'
     this.details = data
+    this.requestId = requestId
   }
 }
 
@@ -187,11 +191,12 @@ export async function apiClient<T>(
 
   if (!res.ok) {
     const errorData = await res.json().catch(() => null)
+    const requestId = res.headers.get('X-Request-ID') || undefined
     const message =
       (errorData && typeof errorData.error === 'string' && errorData.error) ||
       (errorData && typeof errorData.message === 'string' && errorData.message) ||
       `Permintaan gagal dengan status ${res.status}`
-    throw new ApiError(res.status, message, errorData)
+    throw new ApiError(res.status, message, errorData, requestId)
   }
 
   // Handle empty or 204 response

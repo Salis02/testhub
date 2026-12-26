@@ -23,6 +23,7 @@ func SetupRouter(db *database.DB, cacheClient *cache.Client, cfg *config.Config)
 
 	router := gin.New()
 	router.Use(gin.Recovery())
+	router.Use(middleware.RequestID())
 	router.Use(middleware.Logger())
 	router.Use(middleware.CORS())
 

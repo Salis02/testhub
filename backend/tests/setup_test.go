@@ -13,6 +13,7 @@ import (
 	"testhub/internal/config"
 	"testhub/internal/database"
 	"testhub/internal/handlers"
+	"testhub/internal/logger"
 	"testhub/internal/models"
 	"testhub/internal/repository"
 )
@@ -22,6 +23,7 @@ func setupTestApp(t *testing.T) (*database.DB, *handlers.PublicHandler, http.Han
 	cfg := config.LoadConfig()
 	cfg.DBName = "testhub"
 	cfg.Environment = "test"
+	logger.Init(cfg.Environment, "warn")
 
 	db, err := database.New(cfg)
 	if err != nil {

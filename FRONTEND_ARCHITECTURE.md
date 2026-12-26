@@ -228,6 +228,58 @@ Dalam evaluasi arsitektur (Poin 4 & 5 User Request), penginstalan pustaka tabel/
    - [`Pagination.tsx`](file:///home/sans/coding/quiz_app/frontend/src/components/common/Pagination.tsx): Komponen visual bersama dengan tombol *ellipsis*, selector ukuran per halaman (`pageSizeOptions`), angka `tabular-nums`, dan aksesibilitas `aria-label`.
    - **Penerapan Terpadu**: Diimplementasikan secara konsisten di [TestManagement.tsx](file:///home/sans/coding/quiz_app/frontend/src/components/admin/TestManagement.tsx), [EssayGradingView.tsx](file:///home/sans/coding/quiz_app/frontend/src/components/admin/EssayGradingView.tsx), [SubscriptionManagement.tsx](file:///home/sans/coding/quiz_app/frontend/src/components/admin/SubscriptionManagement.tsx), dan [UserManagement.tsx](file:///home/sans/coding/quiz_app/frontend/src/components/admin/UserManagement.tsx).
 
+---
+
+## 8. Standar Logging, Error Tracking & Observabilitas Frontend (FE)
+
+### A. Kebijakan Logging di Lingkungan Klien (Browser)
+
+1. **Larangan Kebocoran Informasi Sensitif (PII & Credentials)**:
+   - Dilarang keras melakukan `console.log` pada payload autentikasi (`password`, `token`, `refresh_token`, data identitas pribadi peserta).
+   - Log konsol di browser dapat dibaca oleh script pihak ketiga atau ekstensi peramban pengguna.
+2. **Segregasi Lingkungan (*Environment Gated*)**:
+   - Log diagnostik (`console.debug` / `console.log`) **wajib dibungkus pengecekan lingkungan**:
+     ```ts
+     if (import.meta.env.DEV) {
+       console.debug('[Proctoring] Fullscreen violation detected:', event)
+     }
+     ```
+   - Di lingkungan produksi (`import.meta.env.PROD`), konsol harus tetap bersih agar performa render React 19 tidak terganggu selama pengerjaan tryout berdurasi 90–120 menit.
+
+---
+
+### B. Korelasi Request ID dengan Backend
+
+1. **Penangkapan Header `X-Request-ID`**:
+   - Di [`client.ts`](file:///home/sans/coding/quiz_app/frontend/src/services/client.ts), kelas `ApiError` telah diperkaya untuk menangkap header `X-Request-ID` dari setiap respons HTTP backend yang gagal:
+     ```ts
+     export class ApiError extends Error {
+       public details?: unknown
+       public requestId?: string
+       // ...
+     }
+     ```
+2. **Dukungan Layanan Pengguna & Troubleshooting Cepat**:
+   - Saat terjadi error kritis pada halaman peserta (misal transaksi macet atau kegagalan simpan jawaban), frontend dapat menyertakan `err.requestId` pada toast bantuan:
+     ```ts
+     toast.error(
+       'Gagal Memproses Transaksi',
+       `Silakan hubungi bantuan dengan kode referensi: ${err.requestId || '-'}`
+     )
+     ```
+   - Tim engineering backend dapat langsung mem-filter log server: `request_id="<kode referensi>"` tanpa perlu mencari ribuan log mentah.
+
+---
+
+### C. Pemisahan Tanggung Jawab Error UI vs Log Sistem
+
+- **Untuk Pengguna (User-Facing)**:
+  - Gunakan `useToast().error('Judul Ramah', 'Pesan Solutif')`.
+  - Hindari menampilkan raw query database, stack trace, atau kode error internal Go ke pengguna akhir.
+- **Untuk Developer (Internal Diagnostics)**:
+  - Gunakan `console.warn` untuk kondisi degradasi non-fatal (misal fallback audio instruksi atau Web Worker offline).
+  - Gunakan `console.error` pada *unhandled rejection* atau kegagalan rendering fatal.
+
 
 
 

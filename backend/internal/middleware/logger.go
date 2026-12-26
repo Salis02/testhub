@@ -1,23 +1,34 @@
 package middleware
 
 import (
-	"encoding/json"
-	"fmt"
+	"context"
+	"log/slog"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	"testhub/internal/logger"
 )
 
-type logEntry struct {
-	Timestamp  string `json:"timestamp"`
-	Status     int    `json:"status"`
-	LatencyMs  int64  `json:"latency_ms"`
-	ClientIP   string `json:"client_ip"`
-	Method     string `json:"method"`
-	Path       string `json:"path"`
-	ErrorMessage string `json:"error,omitempty"`
+// RequestID extracts X-Request-ID from headers or generates a new one,
+// injecting it into Gin context, Go context, and HTTP response headers.
+func RequestID() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		reqID := c.GetHeader("X-Request-ID")
+		if reqID == "" {
+			reqID = uuid.New().String()
+		}
+
+		c.Header("X-Request-ID", reqID)
+		c.Set("request_id", reqID)
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), logger.RequestIDKey, reqID))
+
+		c.Next()
+	}
 }
 
+// Logger middleware logs incoming HTTP requests using structured slog with level segregation
 func Logger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
@@ -30,17 +41,31 @@ func Logger() gin.HandlerFunc {
 			path = path + "?" + raw
 		}
 
-		entry := logEntry{
-			Timestamp:  time.Now().Format(time.RFC3339),
-			Status:     c.Writer.Status(),
-			LatencyMs:  time.Since(start).Milliseconds(),
-			ClientIP:   c.ClientIP(),
-			Method:     c.Request.Method,
-			Path:       path,
-			ErrorMessage: c.Errors.ByType(gin.ErrorTypePrivate).String(),
+		status := c.Writer.Status()
+		latency := time.Since(start)
+		clientIP := c.ClientIP()
+		method := c.Request.Method
+		errMsg := c.Errors.ByType(gin.ErrorTypePrivate).String()
+
+		ctx := c.Request.Context()
+		attrs := []any{
+			"status", status,
+			"method", method,
+			"path", path,
+			"latency_ms", latency.Milliseconds(),
+			"client_ip", clientIP,
+		}
+		if errMsg != "" {
+			attrs = append(attrs, "error", errMsg)
 		}
 
-		bytes, _ := json.Marshal(entry)
-		fmt.Println(string(bytes))
+		switch {
+		case status >= 500:
+			slog.ErrorContext(ctx, "HTTP request internal error", attrs...)
+		case status >= 400:
+			slog.WarnContext(ctx, "HTTP request client error", attrs...)
+		default:
+			slog.InfoContext(ctx, "HTTP request handled", attrs...)
+		}
 	}
 }

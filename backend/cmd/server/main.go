@@ -17,6 +17,7 @@ import (
 	"testhub/internal/config"
 	"testhub/internal/database"
 	"testhub/internal/handlers"
+	"testhub/internal/logger"
 )
 
 func main() {
@@ -28,13 +29,14 @@ func main() {
 	}
 
 	cfg := config.LoadConfig()
+	logger.Init(cfg.Environment, cfg.LogLevel)
 
 	// Guard against unconfigured or fallback JWT secrets in production
 	if cfg.Environment == "production" && (cfg.JWTSecret == "" || cfg.JWTSecret == "testhub-super-secret-jwt-key-production-ready-min-32-chars") {
 		log.Fatal("[Server] FATAL: Production environment requires a securely configured JWT_SECRET! Refusing to boot with default secret.")
 	}
 
-	log.Printf("[Server] Initializing TestHub backend in %s environment...", cfg.Environment)
+	log.Printf("[Server] Initializing TestHub backend in %s environment (Log Level: %s)...", cfg.Environment, cfg.LogLevel)
 
 	// Set Gin mode
 	if cfg.Environment == "production" {

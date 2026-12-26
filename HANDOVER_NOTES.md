@@ -100,6 +100,30 @@ Pada sesi terakhir sebelum penghapusan percakapan ini, beberapa pembenahan krusi
   5. **Pembersihan Dead Code & Unused Imports**:
      - Menghapus impor-impor tak terpakai pada `admin.api.ts`, `api.ts`, `LeaderboardModal.tsx`, `EssayGradingView.tsx`, dan `AIAssistantModal.tsx`.
 
+### D. Pemisahan Hak Akses RBAC & Isolasi Modul Ujian per Creator
+- **Hak Akses Ketat (Strict RBAC)**:
+  - Middleware `RequireAdmin()` strictly mewajibkan role `admin` untuk endpoint manajemen pengguna (`/api/admin/users/*`) dan langganan manual (`/api/admin/subscriptions/*`).
+  - Diterapkan `RequireCreatorOrAdmin()` untuk endpoint kolaboratif: modul ujian, bank soal, esai, upload media, dan statistik.
+  - Registrasi publik dibatasi untuk role `user` dan `creator`; peran `admin` ditolak secara publik.
+- **Isolasi Kepemilikan Ujian (*Creator Isolation*)**:
+  - `checkTestOwnership()` diterapkan pada `UpdateTest`, `TogglePublish`, dan `DeleteTest`. Creator hanya boleh mengedit/menghapus modul buatannya sendiri (`creator_id`).
+  - Frontend `TestManagement.tsx` menyembunyikan/menonaktifkan tombol edit & hapus serta menampilkan badge `Kreator Lain` jika modul milik kreator lain.
+- **Paywall Anti-Spoofing**:
+  - Celah header `X-User-Email` dihapus dari `POST /api/tests/:testId/start`. Ujian berbayar wajib diverifikasi via JWT context.
+  - Rate limiting disematkan pada endpoint status pembayaran (`RateLimit(cacheClient, 60, time.Minute, "order_status")`).
+
+### E. Arsitektur Logging Terstruktur Modern (`log/slog` & `X-Request-ID`)
+- **Pustaka Standar Go 1.22 (`backend/internal/logger/logger.go`)**:
+  - Zero external dependency bloat. Menggunakan `log/slog` bawaan.
+  - Produksi: `slog.NewJSONHandler` (1 JSON/baris) level `INFO` atau `WARN`.
+  - Development: `slog.NewTextHandler` level `DEBUG`.
+  - Otomatis menginjeksi `"request_id": "<id>"` pada semua log yang menyertakan context.
+- **Middleware Korelasi (`backend/internal/middleware/logger.go`)**:
+  - `middleware.RequestID()`: Mengambil `X-Request-ID` dari header atau men-generate UUIDv4 baru, lalu menyuntikkannya ke response header, Gin context, dan `c.Request.Context()`.
+  - `middleware.Logger()`: Merekam latensi, path, method, client IP, dan memetakan status HTTP ke log level `slog` secara otomatis.
+- **Integrasi Frontend (`frontend/src/services/client.ts`)**:
+  - Kelas `ApiError` menangkap header `X-Request-ID` dari respons HTTP yang gagal sebagai `err.requestId` untuk referensi investigasi instan bagi tim support dan developer.
+
 ---
 
 ## 2. Status Terkini Seluruh Modul Proyek (Current System State)
@@ -159,6 +183,8 @@ Pada sesi terakhir sebelum penghapusan percakapan ini, beberapa pembenahan krusi
 2. **Zero Mocks di Frontend**: Seluruh data wajib bersumber dari endpoint Go backend.
 3. **Optimasi Query Database**: Jika membutuhkan agregasi metrik (seperti total peserta, status lulus), gunakan subquery join atau window function SQL di repository agar tidak terjadi query N+1.
 4. **Read-Through Caching**: Gunakan Redis cache untuk endpoint publik dengan traffic tinggi (`public:stats`, `tests:catalog:*`), serta lakukan invalidasi cache tepat saat mutasi terjadi.
+5. **Logging Terstruktur Wajib Menggunakan `slog`**: Dilarang menggunakan `log.Printf` atau `fmt.Println` di handler atau service baru. Gunakan `slog.ErrorContext(c.Request.Context(), "pesan ringkas", "error", err, ...)` agar `request_id` terikat otomatis, serta panggil `_ = c.Error(err)` pada handler Gin agar status access log di middleware juga merekam error string.
+6. **Logging Frontend Aman & Bebas PII**: Dilarang keras melakukan `console.log` token/password/PII di browser. Bungkus debug log dengan `if (import.meta.env.DEV)`. Manfaatkan `err.requestId` dari `ApiError` saat menampilkan toast bantuan kepada pengguna.
 
 ---
 

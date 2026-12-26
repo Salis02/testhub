@@ -158,3 +158,97 @@ Dikelola melalui `Makefile` di root proyek:
 - **Frontend Vite (Dev):** `5173` / Prod: `3000`
 - **PostgreSQL 15:** `5432`
 - **Redis 7:** `6379`
+
+---
+
+## 7. Arsitektur Logging Terstruktur & Tracing Transaksi (Go 1.22 `log/slog`)
+
+Sistem logging TestHub dibangun menggunakan pustaka standar **`log/slog` bawaan Go 1.22+** tanpa ketergantungan pihak ketiga (*zero external bloat*). Sistem ini mengintegrasikan korelasi `X-Request-ID`, segregasi level dinamis per environment, dan format JSON terstruktur untuk observabilitas tingkat produksi.
+
+### A. Komponen Inti
+
+```
+[ Incoming Request (Optional X-Request-ID) ]
+                   │
+                   ▼
+     ┌───────────────────────────┐
+     │   middleware.RequestID()  │ ──► Inject X-Request-ID ke Response Header, Gin Context,
+     └─────────────┬─────────────┘     dan c.Request.Context() (logger.RequestIDKey)
+                   │
+                   ▼
+     ┌───────────────────────────┐
+     │    middleware.Logger()    │ ──► Ukur latensi, rekam status HTTP, dan petakan level:
+     └─────────────┬─────────────┘     - 2xx / 3xx ──► slog.InfoContext
+                   │                   - 4xx       ──► slog.WarnContext
+                   ▼                   - 5xx       ──► slog.ErrorContext
+     ┌───────────────────────────┐
+     │   Handlers / Services     │ ──► slog.ErrorContext(c.Request.Context(), "pesan", ...)
+     └───────────────────────────┘     (Otomatis menyematkan "request_id" dari context)
+```
+
+1. **Paket Logger Mandiri (`backend/internal/logger/logger.go`)**:
+   - `logger.Init(cfg.Environment, cfg.LogLevel)` menginisialisasi default logger global.
+   - **Production (`ENVIRONMENT=production`)**: Format JSON 1 baris per log (`slog.NewJSONHandler`) dengan level default `INFO` atau `WARN`. Terindeks otomatis oleh Datadog, Grafana Loki, atau CloudWatch.
+   - **Development (`ENVIRONMENT=development`)**: Format teks ramah mata terminal (`slog.NewTextHandler`) dengan level default `DEBUG`.
+   - **Test (`ENVIRONMENT=test`)**: Level default `WARN` agar output unit test tetap ringkas dan cepat.
+   - **`requestIDHandler` Decorator**: Membungkus handler dasar untuk mengekstrak `logger.RequestIDKey` dari `context.Context` dan otomatis menempelkan field `"request_id": "<id>"` pada setiap record log.
+
+2. **Middleware Tracing (`backend/internal/middleware/logger.go`)**:
+   - `middleware.RequestID()`: Mengambil `X-Request-ID` dari header klien atau men-generate UUIDv4 baru.
+   - `middleware.Logger()`: Menggantikan `fmt.Println` manual dan memetakan status response langsung ke level `slog` terstruktur.
+
+---
+
+### B. Panduan & Contoh Pemanggilan di Backend
+
+#### 1. Di Dalam Handler Gin (Gunakan Context Request)
+Selalu sertakan `c.Request.Context()` agar `request_id` terikat otomatis:
+```go
+// ✅ BENAR: Otomatis menyertakan "request_id" dan atribut terstruktur
+slog.ErrorContext(c.Request.Context(), "gagal memperbarui modul ujian",
+    "error", err,
+    "test_id", testID,
+)
+_ = c.Error(err) // Sangat dianjurkan agar middleware.Logger juga mencatat error pada access log
+c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memperbarui ujian."})
+```
+
+#### 2. Di Dalam Service / Repository Layer
+Teruskan `ctx context.Context` dari layer sebelumnya:
+```go
+// ✅ BENAR: Structured key-value pairs
+slog.InfoContext(ctx, "evaluasi esai berhasil diselesaikan",
+    "provider", "gemini-1.5-flash",
+    "session_id", sessionID,
+    "score", result.SuggestedScore,
+)
+```
+
+#### 3. Log Peringatan / Recoverable Warning
+Gunakan `WarnContext` untuk error yang dapat dimitigasi (misal rate-limiting upstream atau token expired):
+```go
+slog.WarnContext(ctx, "API key rate-limited, mengalihkan ke provider cadangan",
+    "failing_provider", "groq",
+    "fallback_provider", "gemini",
+    "retry_count", attempt,
+)
+```
+
+#### 4. Di Luar Request HTTP (Server Boot, Migration, Goroutine Background)
+Jika tidak ada `context.Context` ber-request ID, gunakan pemanggilan `slog` standar:
+```go
+slog.Info("server running", "port", cfg.Port, "env", cfg.Environment)
+slog.Error("koneksi database gagal", "error", err, "host", cfg.DBHost)
+```
+
+---
+
+### C. Matriks Pemilihan Level Log
+
+| Level | Kapan Digunakan | Contoh Kasus |
+|---|---|---|
+| **`DEBUG`** | Diagnostik mendalam alur program; hanya aktif di dev/staging | Raw prompt AI, dump payload internal, token decode |
+| **`INFO`** | Event siklus hidup normal yang bernilai operasional | Server boot, migrasi selesai, pembayaran settled, sesi tryout selesai |
+| **`WARN`** | Perilaku tidak diharapkan tetapi sistem masih dapat pulih | Fallback provider AI, client 4xx (unauthorized/paywall), signature gateway mismatch |
+| **`ERROR`** | Kegagalan sistem internal, bug, atau dependensi putus | Database transaction rollback (500), panic recovery, enkripsi gagal |
+
