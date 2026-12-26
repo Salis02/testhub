@@ -120,14 +120,33 @@ export const TestPage: React.FC = () => {
     const activeSessionId = searchParams.get('session')
 
     initSession(testId, activeSessionId).catch((err) => {
-      if (err instanceof ApiError && err.status === 402) {
-        const details = (err.details as Record<string, unknown>) || {}
-        setPaywallModalData({
-          testId,
-          title: (details.title as string) || 'Modul Ujian Premium',
-          priceIdr: (details.price_idr as number) || 15000,
-        })
-        return
+      if (err instanceof ApiError) {
+        if (err.status === 402) {
+          const details = (err.details as Record<string, unknown>) || {}
+          setPaywallModalData({
+            testId,
+            title: (details.title as string) || 'Modul Ujian Premium',
+            priceIdr: (details.price_idr as number) || 15000,
+          })
+          return
+        }
+        if (err.status === 401) {
+          toast.info(
+            'Autentikasi Diperlukan',
+            'Silakan masuk terlebih dahulu untuk mengakses atau melanjutkan sesi ujian ini.'
+          )
+          const returnPath = activeSessionId ? `/test/${testId}?session=${activeSessionId}` : `/test/${testId}`
+          navigate('/login', { state: { from: returnPath, reason: 'unauthenticated' }, replace: true })
+          return
+        }
+        if (err.status === 403) {
+          toast.error(
+            'Akses Sesi Ditolak',
+            'Sesi ujian ini milik akun peserta lain. Silakan mulai sesi baru dengan akun Anda.'
+          )
+          navigate('/', { replace: true })
+          return
+        }
       }
       toast.error('Gagal Memuat Ujian', (err as Error).message)
       navigate('/')

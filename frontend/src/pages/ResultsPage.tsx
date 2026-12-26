@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useParams, Link, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { api } from '@/services/api'
+import { api, ApiError } from '@/services/api'
 import { ScoreSummary } from '@/components/results/ScoreSummary'
 import { CategoryBreakdown } from '@/components/results/CategoryBreakdown'
 import { QuestionReviewList } from '@/components/results/QuestionReviewList'
@@ -11,10 +11,11 @@ import { LeaderboardModal } from '@/components/common/LeaderboardModal'
 import { GritCardModal } from '@/components/results/GritCardModal'
 import { exportElementToPdf } from '@/utils/pdfExport'
 import { useToast } from '@/context/ToastContext'
-import { ArrowLeft, RotateCcw, Share2, FileDown, Check, Award, Trophy, Sparkles, Loader2 } from 'lucide-react'
+import { ArrowLeft, RotateCcw, Share2, FileDown, Check, Award, Trophy, Sparkles, Loader2, LogIn, ShieldAlert } from 'lucide-react'
 
 export const ResultsPage: React.FC = () => {
   const { resultId } = useParams<{ resultId: string }>()
+  const location = useLocation()
   const toast = useToast()
   const reportRef = useRef<HTMLDivElement>(null)
   const [copied, setCopied] = useState(false)
@@ -23,11 +24,17 @@ export const ResultsPage: React.FC = () => {
   const [isGritCardOpen, setIsGritCardOpen] = useState(false)
   const [isExportingReport, setIsExportingReport] = useState(false)
 
-  const { data, isLoading: loading } = useQuery({
+  const { data, isLoading: loading, error } = useQuery({
     queryKey: ['result', resultId],
     queryFn: () => (resultId ? api.getResult(resultId) : Promise.reject('ID hasil ujian tidak valid')),
     enabled: !!resultId,
     staleTime: 5 * 60 * 1000,
+    retry: (failureCount, err) => {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+        return false
+      }
+      return failureCount < 1
+    },
   })
 
   const handleShare = () => {
@@ -64,6 +71,59 @@ export const ResultsPage: React.FC = () => {
   }
 
   if (!data) {
+    const apiErr = error instanceof ApiError ? error : null
+    if (apiErr?.status === 401) {
+      return (
+        <div className="max-w-xl mx-auto py-16 px-4 text-center space-y-4">
+          <div className="w-12 h-12 rounded-full bg-accent/10 border border-accent/20 text-accent flex items-center justify-center mx-auto">
+            <LogIn className="w-6 h-6" />
+          </div>
+          <h2 className="text-xl font-semibold text-ink">Autentikasi Diperlukan</h2>
+          <p className="text-xs text-ink-muted">
+            Hasil ujian ini terhubung ke akun peserta. Silakan masuk dengan akun Anda untuk melihat skor dan pembahasan.
+          </p>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            <Link
+              to="/login"
+              state={{ from: location.pathname, reason: 'unauthenticated' }}
+              className="inline-flex items-center space-x-2 px-4 py-2 rounded-md bg-accent text-white text-xs font-semibold"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>Masuk Sekarang</span>
+            </Link>
+            <Link
+              to="/"
+              className="inline-flex items-center space-x-2 px-4 py-2 rounded-md border border-borderline bg-surface text-ink text-xs font-semibold"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Kembali ke Katalog</span>
+            </Link>
+          </div>
+        </div>
+      )
+    }
+
+    if (apiErr?.status === 403) {
+      return (
+        <div className="max-w-xl mx-auto py-16 px-4 text-center space-y-4">
+          <div className="w-12 h-12 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-500 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <h2 className="text-xl font-semibold text-ink">Akses Ditolak</h2>
+          <p className="text-xs text-ink-muted">
+            Hasil ujian ini bersifat privat milik akun peserta terkait. Anda tidak memiliki izin untuk melihat laporan ini.
+          </p>
+          <Link
+            to="/"
+            className="inline-flex items-center space-x-2 px-4 py-2 rounded-md bg-accent text-white text-xs font-semibold"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Kembali ke Katalog Ujian</span>
+          </Link>
+        </div>
+      )
+    }
+
     return (
       <div className="max-w-xl mx-auto py-16 px-4 text-center space-y-4">
         <h2 className="text-xl font-semibold text-ink">Hasil Tidak Ditemukan</h2>

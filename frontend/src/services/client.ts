@@ -49,6 +49,12 @@ export function clearStoredToken(): void {
   clearStoredRefreshToken()
 }
 
+let onUnauthorizedCallback: (() => void) | null = null
+
+export function setOnUnauthorizedCallback(cb: (() => void) | null): void {
+  onUnauthorizedCallback = cb
+}
+
 export class ApiError extends Error {
   public details?: unknown
   public requestId?: string
@@ -175,6 +181,7 @@ export async function apiClient<T>(
     }
 
     clearStoredToken()
+    onUnauthorizedCallback?.()
     if (typeof window !== 'undefined') {
       const current = window.location.pathname
       const isProtectedRoute =

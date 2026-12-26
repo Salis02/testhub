@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { api } from '@/services/api'
 import { User } from '@/types'
 import {
@@ -7,6 +8,7 @@ import {
   getStoredToken,
   setStoredToken,
   clearStoredToken,
+  setOnUnauthorizedCallback,
 } from '@/services/client'
 
 interface AuthContextType {
@@ -34,6 +36,15 @@ const AuthContext = createContext<AuthContextType>({
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null)
   const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true)
+  const queryClient = useQueryClient()
+
+  useEffect(() => {
+    setOnUnauthorizedCallback(() => {
+      queryClient.clear()
+      setUser(null)
+    })
+    return () => setOnUnauthorizedCallback(null)
+  }, [queryClient])
 
   const verifySession = useCallback(async () => {
     const token = getStoredToken()
@@ -123,6 +134,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       clearStoredToken()
       clearStoredUserEmail()
+      queryClient.clear()
       setUser(null)
     }
   }

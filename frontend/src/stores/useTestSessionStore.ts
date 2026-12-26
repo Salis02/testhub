@@ -2,6 +2,11 @@ import { create } from 'zustand'
 import { Question, TestSession, UserSubmission } from '@/types'
 import { sessionsApi } from '@/services/sessions.api'
 import { testsApi } from '@/services/tests.api'
+import { ApiError } from '@/services/client'
+
+function isPermanentSubmissionError(err: unknown): boolean {
+  return err instanceof ApiError && [400, 401, 403, 404].includes(err.status)
+}
 
 interface QueuedSubmission {
   questionId: string
@@ -201,8 +206,10 @@ export const useTestSessionStore = create<TestSessionState>((set, get) => ({
     try {
       await sessionsApi.submitAnswer(session.session_id, currentQ.id, { optionId })
       set({ autoSaveStatus: 'Tersimpan' })
-    } catch {
-      enqueueOffline(session.session_id, { questionId: currentQ.id, payload: { optionId } })
+    } catch (err) {
+      if (!isPermanentSubmissionError(err)) {
+        enqueueOffline(session.session_id, { questionId: currentQ.id, payload: { optionId } })
+      }
       set({ autoSaveStatus: 'Gagal simpan' })
     }
   },
@@ -226,8 +233,10 @@ export const useTestSessionStore = create<TestSessionState>((set, get) => ({
     try {
       await sessionsApi.submitAnswer(session.session_id, currentQ.id, { answerText: text })
       set({ autoSaveStatus: 'Tersimpan' })
-    } catch {
-      enqueueOffline(session.session_id, { questionId: currentQ.id, payload: { answerText: text } })
+    } catch (err) {
+      if (!isPermanentSubmissionError(err)) {
+        enqueueOffline(session.session_id, { questionId: currentQ.id, payload: { answerText: text } })
+      }
       set({ autoSaveStatus: 'Gagal simpan' })
     }
   },
@@ -254,8 +263,10 @@ export const useTestSessionStore = create<TestSessionState>((set, get) => ({
     try {
       await sessionsApi.submitAnswer(session.session_id, currentQ.id, { isFlagged: nextFlag })
       set({ autoSaveStatus: 'Tersimpan' })
-    } catch {
-      enqueueOffline(session.session_id, { questionId: currentQ.id, payload: { isFlagged: nextFlag } })
+    } catch (err) {
+      if (!isPermanentSubmissionError(err)) {
+        enqueueOffline(session.session_id, { questionId: currentQ.id, payload: { isFlagged: nextFlag } })
+      }
       set({ autoSaveStatus: 'Gagal simpan' })
     }
   },
@@ -273,8 +284,10 @@ export const useTestSessionStore = create<TestSessionState>((set, get) => ({
     for (const item of queue) {
       try {
         await sessionsApi.submitAnswer(session.session_id, item.questionId, item.payload)
-      } catch {
-        remaining.push(item)
+      } catch (err) {
+        if (!isPermanentSubmissionError(err)) {
+          remaining.push(item)
+        }
       }
     }
 
