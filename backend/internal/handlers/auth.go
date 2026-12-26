@@ -320,14 +320,19 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 
 // Logout invalidates the active access token and refresh token in Redis
 func (h *AuthHandler) Logout(c *gin.Context) {
+	keyFunc := func(t *jwt.Token) (interface{}, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, errors.New("unexpected signing method")
+		}
+		return []byte(h.cfg.JWTSecret), nil
+	}
+
 	// 1. Blacklist current Bearer access token
 	authHeader := c.GetHeader("Authorization")
 	if strings.HasPrefix(authHeader, "Bearer ") {
 		tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
 		claims := &middleware.Claims{}
-		token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (interface{}, error) {
-			return []byte(h.cfg.JWTSecret), nil
-		})
+		token, err := jwt.ParseWithClaims(tokenStr, claims, keyFunc)
 		if err == nil && token.Valid && claims.ExpiresAt != nil {
 			_ = middleware.BlacklistToken(c.Request.Context(), h.cache, tokenStr, claims.ExpiresAt.Time)
 		}
@@ -340,9 +345,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req)
 	if req.RefreshToken != "" {
 		claims := &middleware.Claims{}
-		token, err := jwt.ParseWithClaims(req.RefreshToken, claims, func(t *jwt.Token) (interface{}, error) {
-			return []byte(h.cfg.JWTSecret), nil
-		})
+		token, err := jwt.ParseWithClaims(req.RefreshToken, claims, keyFunc)
 		if err == nil && token.Valid && claims.ExpiresAt != nil {
 			_ = middleware.BlacklistToken(c.Request.Context(), h.cache, req.RefreshToken, claims.ExpiresAt.Time)
 		}

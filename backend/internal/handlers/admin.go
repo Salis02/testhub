@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"testhub/internal/cache"
 	"testhub/internal/database"
 	"testhub/internal/helpers"
+	"testhub/internal/middleware"
 	"testhub/internal/models"
 	"testhub/internal/repository"
 	"testhub/internal/validator"
@@ -43,6 +45,25 @@ func (h *AdminHandler) invalidateCatalogCache() {
 	}
 }
 
+func getCallerRoleAndID(c *gin.Context) (string, string) {
+	role, _ := c.Get("role")
+	roleStr, _ := role.(string)
+	userUID := ""
+	if uid, exists := c.Get("user_id"); exists {
+		if s, ok := uid.(string); ok {
+			userUID = s
+		}
+	}
+	if userUID == "" {
+		if uid, exists := c.Get("userID"); exists {
+			if s, ok := uid.(string); ok {
+				userUID = s
+			}
+		}
+	}
+	return roleStr, userUID
+}
+
 func (h *AdminHandler) checkTestOwnership(c *gin.Context, testID string) (*models.Test, bool) {
 	test, err := h.testRepo.GetTestByID(c.Request.Context(), testID)
 	if err != nil {
@@ -55,28 +76,43 @@ func (h *AdminHandler) checkTestOwnership(c *gin.Context, testID string) (*model
 		return nil, false
 	}
 
-	role, _ := c.Get("role")
-	roleStr, _ := role.(string)
+	roleStr, userUID := getCallerRoleAndID(c)
 	if roleStr == "creator" {
-		userUID := ""
-		if uid, exists := c.Get("user_id"); exists {
-			if s, ok := uid.(string); ok {
-				userUID = s
-			}
-		}
-		if userUID == "" {
-			if uid, exists := c.Get("userID"); exists {
-				if s, ok := uid.(string); ok {
-					userUID = s
-				}
-			}
-		}
 		if test.CreatorID == nil || *test.CreatorID != userUID {
 			c.JSON(http.StatusForbidden, gin.H{"error": "Anda hanya berwenang mengelola modul ujian buatan Anda sendiri"})
 			return nil, false
 		}
 	}
 	return test, true
+}
+
+func (h *AdminHandler) checkEssayOwnership(c *gin.Context, essayID string) bool {
+	roleStr, userUID := getCallerRoleAndID(c)
+	if roleStr != "creator" {
+		return true
+	}
+	var creatorID sql.NullString
+	query := `
+		SELECT t.creator_id
+		FROM test_submissions ts
+		JOIN test_questions tq ON ts.question_id = tq.id
+		JOIN tests t ON tq.test_id = t.id
+		WHERE ts.id = $1
+	`
+	if err := h.db.GetContext(c.Request.Context(), &creatorID, query, essayID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Jawaban esai tidak ditemukan"})
+			return false
+		}
+		log.Printf("[AdminHandler.checkEssayOwnership] internal error: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memverifikasi kepemilikan esai."})
+		return false
+	}
+	if !creatorID.Valid || creatorID.String != userUID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Anda hanya berwenang menilai esai pada modul ujian buatan Anda sendiri"})
+		return false
+	}
+	return true
 }
 
 // GetStats handles GET /api/admin/stats
@@ -98,6 +134,17 @@ func (h *AdminHandler) ListTests(c *gin.Context) {
 		log.Printf("[AdminHandler.ListTests] internal error: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memuat daftar ujian."})
 		return
+	}
+
+	roleStr, userUID := getCallerRoleAndID(c)
+	if roleStr == "creator" {
+		filtered := make([]models.Test, 0)
+		for _, t := range tests {
+			if t.CreatorID != nil && *t.CreatorID == userUID {
+				filtered = append(filtered, t)
+			}
+		}
+		tests = filtered
 	}
 
 	c.JSON(http.StatusOK, tests)
@@ -181,6 +228,10 @@ func (h *AdminHandler) CreateTest(c *gin.Context) {
 // GetTest handles GET /api/admin/tests/:testId
 func (h *AdminHandler) GetTest(c *gin.Context) {
 	testID := c.Param("testId")
+
+	if _, ok := h.checkTestOwnership(c, testID); !ok {
+		return
+	}
 
 	test, questions, err := h.testRepo.GetTestWithQuestions(c.Request.Context(), testID, false)
 	if err != nil {
@@ -342,12 +393,39 @@ func (h *AdminHandler) GetPendingEssays(c *gin.Context) {
 		return
 	}
 
+	roleStr, userUID := getCallerRoleAndID(c)
+	if roleStr == "creator" {
+		tests, err := h.testRepo.ListTests(c.Request.Context(), false)
+		if err != nil {
+			log.Printf("[AdminHandler.GetPendingEssays] test list error: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memverifikasi kepemilikan esai."})
+			return
+		}
+		owned := make(map[string]bool)
+		for _, t := range tests {
+			if t.CreatorID != nil && *t.CreatorID == userUID {
+				owned[t.ID] = true
+			}
+		}
+		filtered := make([]models.EssaySubmission, 0)
+		for _, essay := range results {
+			if owned[essay.TestID] {
+				filtered = append(filtered, essay)
+			}
+		}
+		results = filtered
+	}
+
 	c.JSON(http.StatusOK, results)
 }
 
 // GradeEssay handles POST /api/admin/essays/:essayId/grade
 func (h *AdminHandler) GradeEssay(c *gin.Context) {
 	essayID := c.Param("essayId")
+
+	if !h.checkEssayOwnership(c, essayID) {
+		return
+	}
 
 	var req models.GradeEssayRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -376,6 +454,10 @@ func (h *AdminHandler) GradeEssay(c *gin.Context) {
 // GetAnalytics handles GET /api/admin/tests/:testId/analytics
 func (h *AdminHandler) GetAnalytics(c *gin.Context) {
 	testID := c.Param("testId")
+
+	if _, ok := h.checkTestOwnership(c, testID); !ok {
+		return
+	}
 
 	analytics, err := h.testRepo.GetAnalytics(c.Request.Context(), testID)
 	if err != nil {
@@ -453,6 +535,10 @@ func (h *AdminHandler) ToggleUserStatus(c *gin.Context) {
 		return
 	}
 
+	if !req.IsActive {
+		_ = middleware.RevokeUserTokens(c.Request.Context(), h.cache, userID, 24*time.Hour)
+	}
+
 	helpers.LogAudit(c, h.testRepo, "toggle_user_status", "user", userID, "", fmt.Sprintf("is_active: %v", req.IsActive))
 	c.JSON(http.StatusOK, gin.H{"success": true, "is_active": req.IsActive})
 }
@@ -471,6 +557,8 @@ func (h *AdminHandler) UpdateUserRole(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal memperbarui role pengguna."})
 		return
 	}
+
+	_ = middleware.RevokeUserTokens(c.Request.Context(), h.cache, userID, 24*time.Hour)
 
 	helpers.LogAudit(c, h.testRepo, "update_user_role", "user", userID, "", fmt.Sprintf("role: %s", req.Role))
 	c.JSON(http.StatusOK, gin.H{"success": true, "role": req.Role})

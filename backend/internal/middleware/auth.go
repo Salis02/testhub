@@ -50,6 +50,34 @@ func BlacklistToken(ctx context.Context, cc *cache.Client, tokenStr string, expi
 	return cc.Set(key, "revoked", ttl)
 }
 
+// RevokeUserTokens marks all tokens issued before now for userID as invalid
+func RevokeUserTokens(ctx context.Context, cc *cache.Client, userID string, ttl time.Duration) error {
+	if cc == nil || userID == "" {
+		return nil
+	}
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	key := "revoked:user:" + userID
+	return cc.Set(key, time.Now().UnixNano(), ttl)
+}
+
+// IsUserTokenRevoked checks whether a user's tokens were revoked at or after issuedAt
+func IsUserTokenRevoked(ctx context.Context, cc *cache.Client, userID string, issuedAt *jwt.NumericDate) bool {
+	if cc == nil || userID == "" {
+		return false
+	}
+	key := "revoked:user:" + userID
+	var revokedAtNano int64
+	if err := cc.Get(key, &revokedAtNano); err != nil {
+		return false
+	}
+	if issuedAt == nil {
+		return true
+	}
+	return issuedAt.Time.UnixNano() <= revokedAtNano
+}
+
 func GenerateToken(userID, email, role, secret string, expiry time.Duration, tokenType ...string) (string, error) {
 	tType := "access"
 	if len(tokenType) > 0 && tokenType[0] != "" {
@@ -116,6 +144,14 @@ func AuthRequired(secret string, cacheClient ...*cache.Client) gin.HandlerFunc {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Refresh token cannot be used for API access"})
 			c.Abort()
 			return
+		}
+
+		if len(cacheClient) > 0 && cacheClient[0] != nil {
+			if IsUserTokenRevoked(c.Request.Context(), cacheClient[0], claims.UserID, claims.IssuedAt) {
+				c.JSON(http.StatusUnauthorized, gin.H{"error": "Sesi akun telah dicabut atau dinonaktifkan. Silakan login kembali."})
+				c.Abort()
+				return
+			}
 		}
 
 		c.Set("user_id", claims.UserID)
@@ -186,10 +222,14 @@ func OptionalAuth(secret string, cacheClient ...*cache.Client) gin.HandlerFunc {
 		})
 
 		if err == nil && token.Valid && claims.TokenType != "refresh" {
-			c.Set("user_id", claims.UserID)
-			c.Set("userID", claims.UserID)
-			c.Set("email", claims.Email)
-			c.Set("role", claims.Role)
+			revoked := len(cacheClient) > 0 && cacheClient[0] != nil &&
+				IsUserTokenRevoked(c.Request.Context(), cacheClient[0], claims.UserID, claims.IssuedAt)
+			if !revoked {
+				c.Set("user_id", claims.UserID)
+				c.Set("userID", claims.UserID)
+				c.Set("email", claims.Email)
+				c.Set("role", claims.Role)
+			}
 		}
 
 		c.Next()

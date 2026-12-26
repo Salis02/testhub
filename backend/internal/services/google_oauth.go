@@ -53,8 +53,8 @@ func (s *GoogleOAuthService) VerifyIDToken(ctx context.Context, idToken string) 
 		return nil, ErrInvalidGoogleToken
 	}
 
-	// Support mock token for test/local environments
-	if strings.HasPrefix(idToken, "mock-google-token:") {
+	// Support mock token strictly in test environment
+	if s.cfg.Environment == "test" && strings.HasPrefix(idToken, "mock-google-token:") {
 		parts := strings.Split(idToken, ":")
 		if len(parts) >= 3 {
 			email := strings.ToLower(strings.TrimSpace(parts[1]))
