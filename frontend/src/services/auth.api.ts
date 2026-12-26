@@ -1,8 +1,6 @@
 import {
   apiClient,
   setStoredToken,
-  setStoredRefreshToken,
-  getStoredRefreshToken,
   clearStoredToken,
 } from './client'
 import { AuthResponse, User } from '@/types'
@@ -31,9 +29,6 @@ export const authApi = {
 
     if (data.token) {
       setStoredToken(data.token)
-    }
-    if (data.refresh_token) {
-      setStoredRefreshToken(data.refresh_token)
     }
 
     return {
@@ -73,9 +68,6 @@ export const authApi = {
     if (data.token) {
       setStoredToken(data.token)
     }
-    if (data.refresh_token) {
-      setStoredRefreshToken(data.refresh_token)
-    }
 
     return {
       ...data,
@@ -98,9 +90,6 @@ export const authApi = {
 
     if (data.token) {
       setStoredToken(data.token)
-    }
-    if (data.refresh_token) {
-      setStoredRefreshToken(data.refresh_token)
     }
 
     return {
@@ -127,20 +116,13 @@ export const authApi = {
   },
 
   async refreshToken(): Promise<AuthResponse | null> {
-    const token = getStoredRefreshToken()
-    if (!token) return null
-
     try {
       const data = await apiClient<AuthResponse>('/auth/refresh', {
         method: 'POST',
-        body: JSON.stringify({ refresh_token: token }),
       })
 
       if (data.token) {
         setStoredToken(data.token)
-      }
-      if (data.refresh_token) {
-        setStoredRefreshToken(data.refresh_token)
       }
       return data
     } catch {
@@ -150,11 +132,9 @@ export const authApi = {
   },
 
   async logout(): Promise<void> {
-    const refreshToken = getStoredRefreshToken()
     try {
       await apiClient('/auth/logout', {
         method: 'POST',
-        body: JSON.stringify({ refresh_token: refreshToken || '' }),
       })
     } catch {
       // Ignore network errors during logout

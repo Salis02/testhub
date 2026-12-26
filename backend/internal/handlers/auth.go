@@ -53,6 +53,41 @@ func NewAuthHandler(
 	}
 }
 
+const refreshCookieName = "testhub_refresh_token"
+
+func setRefreshCookie(c *gin.Context, cfg *config.Config, refreshToken string) {
+	if refreshToken == "" {
+		return
+	}
+	maxAge := int(cfg.RefreshTokenExpiry.Seconds())
+	if maxAge <= 0 {
+		maxAge = 7 * 24 * 3600
+	}
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(
+		refreshCookieName,
+		refreshToken,
+		maxAge,
+		"/api/auth",
+		"",
+		cfg.Environment == "production",
+		true, // HttpOnly
+	)
+}
+
+func clearRefreshCookie(c *gin.Context, cfg *config.Config) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(
+		refreshCookieName,
+		"",
+		-1,
+		"/api/auth",
+		"",
+		cfg.Environment == "production",
+		true, // HttpOnly
+	)
+}
+
 func (h *AuthHandler) Register(c *gin.Context) {
 	var req models.RegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -109,16 +144,16 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	}
 
 	refreshToken, _ := middleware.GenerateToken(user.ID, user.Email, user.Role, h.cfg.JWTSecret, h.cfg.RefreshTokenExpiry, "refresh")
+	setRefreshCookie(c, h.cfg, refreshToken)
 
 	helpers.LogAudit(c, h.testRepo, "auth_registered", "user", user.ID, "", fmt.Sprintf(`{"email": %q, "role": %q}`, user.Email, user.Role))
 
 	c.JSON(http.StatusCreated, models.AuthResponse{
-		UserID:       user.ID,
-		Email:        user.Email,
-		FullName:     user.FullName,
-		Role:         user.Role,
-		Token:        token,
-		RefreshToken: refreshToken,
+		UserID:   user.ID,
+		Email:    user.Email,
+		FullName: user.FullName,
+		Role:     user.Role,
+		Token:    token,
 	})
 }
 
@@ -158,16 +193,16 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	refreshToken, _ := middleware.GenerateToken(user.ID, user.Email, user.Role, h.cfg.JWTSecret, h.cfg.RefreshTokenExpiry, "refresh")
+	setRefreshCookie(c, h.cfg, refreshToken)
 
 	helpers.LogAudit(c, h.testRepo, "auth_login_success", "user", user.ID, "", fmt.Sprintf(`{"email": %q, "role": %q}`, user.Email, user.Role))
 
 	c.JSON(http.StatusOK, models.AuthResponse{
-		UserID:       user.ID,
-		Email:        user.Email,
-		FullName:     user.FullName,
-		Role:         user.Role,
-		Token:        token,
-		RefreshToken: refreshToken,
+		UserID:   user.ID,
+		Email:    user.Email,
+		FullName: user.FullName,
+		Role:     user.Role,
+		Token:    token,
 	})
 }
 
@@ -248,36 +283,43 @@ func (h *AuthHandler) GoogleLogin(c *gin.Context) {
 	}
 
 	refreshToken, _ := middleware.GenerateToken(user.ID, user.Email, user.Role, h.cfg.JWTSecret, h.cfg.RefreshTokenExpiry, "refresh")
+	setRefreshCookie(c, h.cfg, refreshToken)
 
 	helpers.LogAudit(c, h.testRepo, "auth_google_login_success", "user", user.ID, "", fmt.Sprintf(`{"email": %q, "role": %q}`, user.Email, user.Role))
 
 	c.JSON(http.StatusOK, models.AuthResponse{
-		UserID:       user.ID,
-		Email:        user.Email,
-		FullName:     user.FullName,
-		Role:         user.Role,
-		Token:        token,
-		RefreshToken: refreshToken,
+		UserID:   user.ID,
+		Email:    user.Email,
+		FullName: user.FullName,
+		Role:     user.Role,
+		Token:    token,
 	})
 }
 
 func (h *AuthHandler) RefreshToken(c *gin.Context) {
-	var req struct {
-		RefreshToken string `json:"refresh_token" binding:"required"`
+	refreshTokenStr, err := c.Cookie(refreshCookieName)
+	if err != nil || refreshTokenStr == "" {
+		var req struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := c.ShouldBindJSON(&req); err == nil {
+			refreshTokenStr = req.RefreshToken
+		}
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Refresh token wajib disertakan"})
+	if refreshTokenStr == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Refresh token wajib disertakan"})
 		return
 	}
 
 	// Check if refresh token has been revoked
-	if middleware.IsTokenBlacklisted(c.Request.Context(), h.cache, req.RefreshToken) {
+	if middleware.IsTokenBlacklisted(c.Request.Context(), h.cache, refreshTokenStr) {
+		clearRefreshCookie(c, h.cfg)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Refresh token telah dicabut atau sudah digunakan"})
 		return
 	}
 
 	claims := &middleware.Claims{}
-	token, err := jwt.ParseWithClaims(req.RefreshToken, claims, func(t *jwt.Token) (interface{}, error) {
+	token, err := jwt.ParseWithClaims(refreshTokenStr, claims, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, errors.New("unexpected signing method")
 		}
@@ -285,12 +327,14 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	})
 
 	if err != nil || !token.Valid || claims.TokenType != "refresh" {
+		clearRefreshCookie(c, h.cfg)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Refresh token tidak valid atau telah kedaluwarsa"})
 		return
 	}
 
 	user, err := h.userRepo.GetByID(c.Request.Context(), claims.UserID)
 	if err != nil || !user.IsActive {
+		clearRefreshCookie(c, h.cfg)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Pengguna tidak ditemukan atau telah dinonaktifkan"})
 		return
 	}
@@ -303,22 +347,22 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 
 	newRefreshToken, _ := middleware.GenerateToken(user.ID, user.Email, user.Role, h.cfg.JWTSecret, h.cfg.RefreshTokenExpiry, "refresh")
 
-	// Refresh Token Rotation: invalidate previous refresh token
+	// Refresh Token Rotation: invalidate previous refresh token and set new HttpOnly cookie
 	if claims.ExpiresAt != nil {
-		_ = middleware.BlacklistToken(c.Request.Context(), h.cache, req.RefreshToken, claims.ExpiresAt.Time)
+		_ = middleware.BlacklistToken(c.Request.Context(), h.cache, refreshTokenStr, claims.ExpiresAt.Time)
 	}
+	setRefreshCookie(c, h.cfg, newRefreshToken)
 
 	c.JSON(http.StatusOK, models.AuthResponse{
-		UserID:       user.ID,
-		Email:        user.Email,
-		FullName:     user.FullName,
-		Role:         user.Role,
-		Token:        newToken,
-		RefreshToken: newRefreshToken,
+		UserID:   user.ID,
+		Email:    user.Email,
+		FullName: user.FullName,
+		Role:     user.Role,
+		Token:    newToken,
 	})
 }
 
-// Logout invalidates the active access token and refresh token in Redis
+// Logout invalidates the active access token and refresh token in Redis and clears the HttpOnly cookie
 func (h *AuthHandler) Logout(c *gin.Context) {
 	keyFunc := func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -338,18 +382,23 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 		}
 	}
 
-	// 2. Blacklist refresh token if provided
-	var req struct {
-		RefreshToken string `json:"refresh_token"`
+	// 2. Blacklist refresh token from HttpOnly cookie (or JSON fallback) and clear cookie
+	refreshTokenStr, err := c.Cookie(refreshCookieName)
+	if err != nil || refreshTokenStr == "" {
+		var req struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		_ = c.ShouldBindJSON(&req)
+		refreshTokenStr = req.RefreshToken
 	}
-	_ = c.ShouldBindJSON(&req)
-	if req.RefreshToken != "" {
+	if refreshTokenStr != "" {
 		claims := &middleware.Claims{}
-		token, err := jwt.ParseWithClaims(req.RefreshToken, claims, keyFunc)
+		token, err := jwt.ParseWithClaims(refreshTokenStr, claims, keyFunc)
 		if err == nil && token.Valid && claims.ExpiresAt != nil {
-			_ = middleware.BlacklistToken(c.Request.Context(), h.cache, req.RefreshToken, claims.ExpiresAt.Time)
+			_ = middleware.BlacklistToken(c.Request.Context(), h.cache, refreshTokenStr, claims.ExpiresAt.Time)
 		}
 	}
+	clearRefreshCookie(c, h.cfg)
 
 	helpers.LogAudit(c, h.testRepo, "auth_logout", "user", "", "", `{"action": "token_invalidated"}`)
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "message": "Berhasil logout, token telah dinonaktifkan."})

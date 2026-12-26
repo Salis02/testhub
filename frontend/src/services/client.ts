@@ -2,7 +2,7 @@
 
 export const BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '') + '/api'
 export const AUTH_STORAGE_KEY = 'testhub_auth_token'
-export const REFRESH_STORAGE_KEY = 'testhub_refresh_token'
+export const LEGACY_REFRESH_STORAGE_KEY = 'testhub_refresh_token'
 export const LEGACY_AUTH_STORAGE_KEY = 'testhub_admin_token'
 export const USER_EMAIL_KEY = 'testhub_user_email'
 
@@ -29,40 +29,10 @@ export function setStoredToken(token: string): void {
   localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY)
 }
 
-export function getStoredRefreshToken(): string | null {
-  return localStorage.getItem(REFRESH_STORAGE_KEY)
-}
-
-export function setStoredRefreshToken(token: string): void {
-  if (token) {
-    localStorage.setItem(REFRESH_STORAGE_KEY, token)
-  }
-}
-
-export function clearStoredRefreshToken(): void {
-  localStorage.removeItem(REFRESH_STORAGE_KEY)
-}
-
-export function clearAllOfflineExamQueues(): void {
-  if (typeof window === 'undefined') return
-  try {
-    const keysToRemove: string[] = []
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i)
-      if (key && key.startsWith('testhub_pending_offline_answers_')) {
-        keysToRemove.push(key)
-      }
-    }
-    keysToRemove.forEach((k) => localStorage.removeItem(k))
-  } catch {
-    // ignore storage access errors
-  }
-}
-
 export function clearStoredToken(): void {
   localStorage.removeItem(AUTH_STORAGE_KEY)
   localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY)
-  clearStoredRefreshToken()
+  localStorage.removeItem(LEGACY_REFRESH_STORAGE_KEY)
   clearAllOfflineExamQueues()
 }
 
@@ -92,22 +62,33 @@ export class ApiError extends Error {
 // Single-flight promise queue to prevent simultaneous multiple refresh requests
 let refreshPromise: Promise<string | null> | null = null
 
+export function clearAllOfflineExamQueues(): void {
+  if (typeof window === 'undefined') return
+  try {
+    const keysToRemove: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key && key.startsWith('testhub_pending_offline_answers_')) {
+        keysToRemove.push(key)
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k))
+  } catch {
+    // ignore storage access errors
+  }
+}
+
 async function requestTokenRefresh(): Promise<string | null> {
   if (refreshPromise) {
     return refreshPromise
   }
 
   refreshPromise = (async () => {
-    const refreshToken = getStoredRefreshToken()
-    if (!refreshToken) {
-      return null
-    }
-
     try {
       const resp = await fetch(`${BASE_URL}/auth/refresh`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refreshToken }),
       })
 
       if (!resp.ok) {
@@ -118,9 +99,6 @@ async function requestTokenRefresh(): Promise<string | null> {
       const data = await resp.json()
       if (data && data.token) {
         setStoredToken(data.token)
-        if (data.refresh_token) {
-          setStoredRefreshToken(data.refresh_token)
-        }
         return data.token as string
       }
       clearStoredToken()
@@ -163,6 +141,7 @@ export async function apiClient<T>(
 
   const res = await fetch(url, {
     ...options,
+    credentials: 'include',
     headers,
   })
 
@@ -188,6 +167,7 @@ export async function apiClient<T>(
 
         const retryRes = await fetch(url, {
           ...options,
+          credentials: 'include',
           headers: retryHeaders,
         })
 

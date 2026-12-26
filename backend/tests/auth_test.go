@@ -24,6 +24,16 @@ func TestHealthCheck(t *testing.T) {
 	}
 }
 
+func findRefreshCookie(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "testhub_refresh_token" {
+			return c
+		}
+	}
+	return nil
+}
+
 func TestAuthFlow(t *testing.T) {
 	_, _, router := setupTestApp(t)
 
@@ -71,16 +81,17 @@ func TestAuthFlow(t *testing.T) {
 
 	var loginResp models.AuthResponse
 	_ = json.Unmarshal(wLogin.Body.Bytes(), &loginResp)
-	if loginResp.RefreshToken == "" {
-		t.Fatalf("Expected refresh_token to be returned in login")
+	if loginResp.RefreshToken != "" {
+		t.Fatalf("Security error: refresh_token must not be returned in JSON body")
+	}
+	loginCookie := findRefreshCookie(t, wLogin)
+	if loginCookie == nil || loginCookie.Value == "" || !loginCookie.HttpOnly {
+		t.Fatalf("Expected HttpOnly testhub_refresh_token cookie on login, got %+v", loginCookie)
 	}
 
-	// Test Refresh Token
-	refreshBody, _ := json.Marshal(map[string]string{
-		"refresh_token": loginResp.RefreshToken,
-	})
-	reqRefresh, _ := http.NewRequest("POST", "/api/auth/refresh", bytes.NewBuffer(refreshBody))
-	reqRefresh.Header.Set("Content-Type", "application/json")
+	// Test Refresh Token via HttpOnly Cookie
+	reqRefresh, _ := http.NewRequest("POST", "/api/auth/refresh", nil)
+	reqRefresh.AddCookie(loginCookie)
 	wRefresh := httptest.NewRecorder()
 	router.ServeHTTP(wRefresh, reqRefresh)
 
@@ -93,19 +104,27 @@ func TestAuthFlow(t *testing.T) {
 	if refreshResp.Token == "" {
 		t.Fatalf("Expected new access token after refresh")
 	}
+	if refreshResp.RefreshToken != "" {
+		t.Fatalf("Security error: rotated refresh_token must not be returned in JSON body")
+	}
+	rotatedCookie := findRefreshCookie(t, wRefresh)
+	if rotatedCookie == nil || rotatedCookie.Value == "" || !rotatedCookie.HttpOnly {
+		t.Fatalf("Expected rotated HttpOnly testhub_refresh_token cookie, got %+v", rotatedCookie)
+	}
 
-	// Test Logout & Invalidation
-	logoutBody, _ := json.Marshal(map[string]string{
-		"refresh_token": refreshResp.RefreshToken,
-	})
-	reqLogout, _ := http.NewRequest("POST", "/api/auth/logout", bytes.NewBuffer(logoutBody))
-	reqLogout.Header.Set("Content-Type", "application/json")
+	// Test Logout & Invalidation via HttpOnly Cookie
+	reqLogout, _ := http.NewRequest("POST", "/api/auth/logout", nil)
 	reqLogout.Header.Set("Authorization", "Bearer "+refreshResp.Token)
+	reqLogout.AddCookie(rotatedCookie)
 	wLogout := httptest.NewRecorder()
 	router.ServeHTTP(wLogout, reqLogout)
 
 	if wLogout.Code != http.StatusOK {
 		t.Fatalf("Logout failed with status %d: %s", wLogout.Code, wLogout.Body.String())
+	}
+	clearedCookie := findRefreshCookie(t, wLogout)
+	if clearedCookie == nil || clearedCookie.MaxAge >= 0 {
+		t.Fatalf("Expected testhub_refresh_token cookie to be cleared on logout, got %+v", clearedCookie)
 	}
 
 	// Verify logged-out access token is rejected
@@ -118,9 +137,9 @@ func TestAuthFlow(t *testing.T) {
 		t.Fatalf("Expected HTTP 401 for invalidated access token after logout, got %d", wMe.Code)
 	}
 
-	// Verify logged-out refresh token is rejected
-	reqBadRefresh, _ := http.NewRequest("POST", "/api/auth/refresh", bytes.NewBuffer(logoutBody))
-	reqBadRefresh.Header.Set("Content-Type", "application/json")
+	// Verify logged-out refresh cookie is rejected
+	reqBadRefresh, _ := http.NewRequest("POST", "/api/auth/refresh", nil)
+	reqBadRefresh.AddCookie(rotatedCookie)
 	wBadRefresh := httptest.NewRecorder()
 	router.ServeHTTP(wBadRefresh, reqBadRefresh)
 
@@ -156,8 +175,12 @@ func TestGoogleAuthFlow(t *testing.T) {
 		t.Fatalf("Failed to parse response: %v", err)
 	}
 
-	if authResp.Token == "" || authResp.RefreshToken == "" {
-		t.Errorf("Expected access token and refresh token, got %+v", authResp)
+	if authResp.Token == "" || authResp.RefreshToken != "" {
+		t.Errorf("Expected access token and empty JSON refresh_token, got %+v", authResp)
+	}
+	googleCookie := findRefreshCookie(t, w)
+	if googleCookie == nil || googleCookie.Value == "" || !googleCookie.HttpOnly {
+		t.Errorf("Expected HttpOnly testhub_refresh_token cookie on Google login, got %+v", googleCookie)
 	}
 	if authResp.Email != googleEmail {
 		t.Errorf("Expected email %s, got %s", googleEmail, authResp.Email)
